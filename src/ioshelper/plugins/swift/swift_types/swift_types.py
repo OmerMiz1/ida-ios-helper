@@ -1116,17 +1116,71 @@ def _resolve_func_tinfo(ea: int):
     return None
 
 
-def _ensure_throws_x21_spoils(ea: int) -> bool:
-    """Add X21 to the function's spoiled-registers list without disturbing
-    the prototype.
+def _marks_swift_error(fti: ida_typeinf.func_type_data_t, x21_idx: int) -> bool:
+    """True if `fti` already tells hex-rays the call clobbers the swifterror
+    register — via IDA 9.4's native `__swiftthrows`, or via a `__spoils<X21>` we
+    added on an earlier run.
 
-    First attempt rewrote the prototype as `__usercall …__spoils<X21>` by
-    string-splicing the existing return-type + arg-list. That looked clean
-    until you noticed it silently dropped the args that hex-rays *inferred*
-    from call sites for imported Swift symbols (whose stored IDB prototype
-    is empty). After applying, every caller renders as `lookForPattern…()`
-    with no args, and the args meant for the call leak into the next visible
-    call.
+    Recognising the native flag matters beyond idempotency: adding the spoil on
+    top of it would force `__usercall` and throw away `__swiftcall`, and with it
+    `__swiftself` and `__swiftthrows` themselves.
+    """
+    if _HAS_NATIVE_SWIFT_ABI and fti.is_swiftthrows():
+        return True
+
+    # `fti.spoiled` is a qvector of `reg_info_t` (NOT `argloc_t`) — each entry is
+    # a (reg, size) pair.
+    for i in range(fti.spoiled.size()):
+        try:
+            if fti.spoiled[i].reg == x21_idx:
+                return True
+        except Exception:  # noqa: S110
+            pass
+    return False
+
+
+def _apply_native_swiftthrows(ea: int, fti: ida_typeinf.func_type_data_t) -> bool:
+    """Mark a Swift-CC prototype `throws` with IDA 9.4's `FTI_SWIFTTHROWS`.
+
+    Preferred over `__spoils<X21>` wherever it exists: it is the flag IDA ships
+    for exactly this ("errors propagate via the SwiftError register"), and it
+    leaves the calling convention alone.
+
+    The spoil fallback cannot. `__spoils<…>` is only legal on `__usercall`, so
+    that path has to force `CM_CC_SPECIAL` — discarding `__swiftcall` and with it
+    `__swiftself` and `__swiftthrows`. That downgrade is a pre-9.4 workaround
+    that predates IDA having a Swift ABI at all; on 9.4+ there is no reason to
+    hand-roll the register when the type system can express it.
+    """
+    # `_HAS_NATIVE_SWIFT_ABI` gates on SDK >= 940, where `FTI_SWIFTTHROWS` and
+    # `is_swift_cc` both exist — no need to probe for them.
+    if not _HAS_NATIVE_SWIFT_ABI or not fti.is_swift_cc():
+        return False
+
+    fti.flags |= ida_typeinf.FTI_SWIFTTHROWS
+    new_ti = ida_typeinf.tinfo_t()
+    if not new_ti.create_func(fti):
+        return False
+    if not ida_typeinf.apply_tinfo(ea, new_ti, ida_typeinf.TINFO_DEFINITE):
+        return False
+    func_type_ownership.record(ea)
+    return True
+
+
+def _ensure_throws_x21_spoils(ea: int) -> bool:
+    """Tell hex-rays a Swift `throws` function clobbers the swifterror register,
+    without disturbing the rest of the prototype.
+
+    Prefers IDA 9.4's native `__swiftthrows`; falls back to `__spoils<X21>` on
+    older versions, and on prototypes whose CC isn't Swift to begin with.
+
+    On that fallback: the first attempt rewrote the prototype as
+    `__usercall …__spoils<X21>` by string-splicing the existing return-type +
+    arg-list. That looked clean until you noticed it silently dropped the args
+    that hex-rays *inferred* from call sites for imported Swift symbols (whose
+    stored IDB prototype is empty). After applying, every caller renders as
+    `lookForPattern…()` with no args, and the args meant for the call leak into
+    the next visible call.
 
     The robust fix: don't go through a parsed string at all. Read the live
     `tinfo_t`, mutate `func_type_data_t.spoiled` to include X21, force the
@@ -1151,15 +1205,11 @@ def _ensure_throws_x21_spoils(ea: int) -> bool:
     if not ti.get_func_details(fti):
         return False
 
-    # Already spoils X21? Leave it alone. `fti.spoiled` is a qvector of
-    # `reg_info_t` (NOT `argloc_t`) — each entry is a (reg, size) pair.
-    for i in range(fti.spoiled.size()):
-        ri = fti.spoiled[i]
-        try:
-            if ri.reg == x21_idx:
-                return False
-        except Exception:  # noqa: S110
-            pass
+    if _marks_swift_error(fti, x21_idx):
+        return False
+
+    if _apply_native_swiftthrows(ea, fti):
+        return True
 
     spoil_ri = ida_idp.reg_info_t()
     spoil_ri.reg = x21_idx
