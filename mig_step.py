@@ -3,7 +3,7 @@
 STEP=old : run fix_swift_types with whichever build is on sys.path, then type a
            prototype by hand at the target. Report which netnode keys exist.
 STEP=new : run fix_swift_types again (new build) and report the type at the target.
-           If the migration worked, the hand-typed one is still there.
+           If the migration worked, the user-defined one is still there.
 """
 
 import os
@@ -49,14 +49,14 @@ if STEP == "old":
     ti = ida_typeinf.tinfo_t()
     ida_typeinf.parse_decl(ti, None, HAND_TYPED, ida_typeinf.PT_SIL)
     ida_typeinf.apply_tinfo(ea, ti, ida_typeinf.TINFO_DEFINITE)
-    print(f"[mig:old] typed by hand at {ea:#x}: {idc.get_type(ea)}")
+    print(f"[mig:old] defined by the user at {ea:#x}: {idc.get_type(ea)}")
     import ida_loader
     print(f"[mig:old] saved={ida_loader.save_database(None, 0)}")
 else:
     got = idc.get_type(ea)
     want = "char *__fastcall(int, int, int, int, int, int, int)"
     print(f"[mig:new] type at {ea:#x}: {got}")
-    print(f"[mig:new] {'PASS — hand-typed survived' if got == want else 'FAIL — was overwritten'}")
+    print(f"[mig:new] {'PASS — the user-defined type survived' if got == want else 'FAIL — was overwritten'}")
 
 print(f"[mig:{STEP}] records under old key={count(OLD)} new key={count(NEW)}")
 idc.qexit(0)

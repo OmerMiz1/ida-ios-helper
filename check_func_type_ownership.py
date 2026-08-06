@@ -10,7 +10,7 @@ Swift mangled symbol.
 Two cases, sharing two `fix_swift_types()` runs:
 
 1. `preserves-analyst-prototype` — a prototype applied outside the plugin
-   survives a second pass. This is the regression proper.
+   survives a second run. This is the regression proper.
 2. `applies-to-untyped-function` — a function with no stored prototype still
    gets one. Without this, a guard that simply blocked every apply would let
    case 1 pass while breaking the plugin entirely.
@@ -143,12 +143,12 @@ def main() -> None:
         print("[check] no func_type_ownership module — running against unfixed code")
 
     def forget(ea: int) -> None:
-        """Drop one EA's snapshot. Lives here rather than in the plugin: only this
+        """Drop one EA's record. Lives here rather than in the plugin: only this
         check needs it, so it isn't worth a public function in `func_type_ownership`."""
         if func_type_ownership is not None:
             func_type_ownership._node().supdel(ea)
 
-    # Pass one: establishes the plugin's own prototypes and their snapshots.
+    # Run one: establishes the plugin's own prototypes and their records.
     fix_swift_types()
 
     target_ea, target_name, resolved = _resolve_targets(FUNCTIONS_SIGNATURES)
@@ -159,7 +159,7 @@ def main() -> None:
     print(f"[check] target={target_name} @ {target_ea:#x} ({len(resolved)} signature symbols resolved)")
 
     # Strip a second symbol back to untyped so case 2 has something the plugin is
-    # expected to re-claim. It has to be a Swift mangled symbol that pass one
+    # expected to re-adopt. It has to be a Swift mangled symbol that run one
     # actually typed: `___chkstk_darwin` is skipped by design on IDA 9.4+, and
     # some declarations IDA rejects outright (unknown return type such as
     # `Swift.Error`), either of which would fail the case for unrelated reasons.

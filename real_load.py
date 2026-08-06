@@ -57,7 +57,7 @@ if STEP == "set":
         print("[real] parse failed")
         idc.qexit(2)
     print(f"[real] applied={ida_typeinf.apply_tinfo(EA, ti, ida_typeinf.TINFO_DEFINITE)}")
-    print(f"[real] typed by hand      : {idc.get_type(EA)!r}")
+    print(f"[real] defined by the user : {idc.get_type(EA)!r}")
     try:
         ida_hexrays.decompile(EA)
     except Exception as e:

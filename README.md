@@ -13,12 +13,12 @@ Two branches, both against `yoavst/ida-ios-helper`:
 
 | Branch | SHA | State |
 |---|---|---|
-| `bugfix/preserve-user-func-prototypes` ("A") | `628b021` | final, pushed to the fork, under review |
-| `feature/prefer-native-swift-throws-abi` ("B") | `dbf94f3` | rebased on final A, **not pushed** |
+| `bugfix/preserve-user-func-prototypes` ("A") | `e2f0c50` | squashed to one commit, force-pushed to the fork |
+| `feature/prefer-native-swift-throws-abi` ("B") | `dbf94f3` | on the *pre-squash* A, **needs rebasing onto `e2f0c50`** |
 
-**A** stops the plugin overwriting function types the user typed by hand. It
-keeps a copy of every type it writes in a netnode (`$ ioshelper.func_type_ownership`)
-and checks that copy before writing again. New file
+**A** stops the plugin overwriting function types the user defined. It
+records every type it writes in a netnode (`$ ioshelper.func_type_ownership`)
+and checks that record before writing again. New file
 `swift_types/func_type_ownership.py`; `may_apply()` is the whole decision.
 
 **B** makes the plugin emit IDA 9.4's native `__swiftcall __swiftthrows` instead
@@ -65,17 +65,17 @@ rm -f "$BIN".{i64,id0,id1,id2,nam,til}
 DUMP_OUT=/tmp/types.json "$IDAT" -A -S dump_types.py -L/tmp/l "$BIN"
 #    compare against types_master.json in this directory
 
-# 2. the regression proper: a hand-typed prototype survives a second pass
+# 2. the regression proper: a user-defined prototype survives a second run
 bash check_func_type_ownership.sh "$BIN"
 
 # 3. does the plugin lock itself out of its own functions?
 "$IDAT" -A -Scheck_no_selflockout.py -L/tmp/l "$BIN"
 
-# 4. are the saved copies still accurate when a run ends?
+# 4. are the recorded types still accurate when a run ends?
 "$IDAT" -A -Scheck_snapshots_fresh.py -L/tmp/l "$BIN"
 
-# 5. upgrading from an older build must not clobber hand-typed types
-"$IDAT" -A -Scheck_upgrade_path.py -L/tmp/l "$BIN"
+# 5. a run that died partway must start over, not lock itself out
+"$IDAT" -A -Scheck_partial_run_recovery.py -L/tmp/l "$BIN"
 
 # 6. THE IMPORTANT ONE - real plugin load, hooks live, save + reopen
 EA=0x100002efc STEP=set "$IDAT" -A -Sreal_load.py -L/tmp/l "$BIN"
@@ -137,10 +137,10 @@ write is silently lost. `idc.qexit()` does **not** save.
 | File | What it does |
 |---|---|
 | `real_load.py` | Forces the deferred plugin load so hooks are live, then set/read a type across a save+reopen. **Start here.** |
-| `check_func_type_ownership.{py,sh}` | Two cases: a hand-typed prototype survives; an untyped function still gets typed. Runs on master too (prints "running against unfixed code") so it can prove it detects the bug. |
+| `check_func_type_ownership.{py,sh}` | Two cases: a user-defined prototype survives; an untyped function still gets typed. Runs on master too (prints "running against unfixed code") so it can prove it detects the bug. |
 | `check_no_selflockout.py` | After a full run, is the plugin still allowed to touch its own signature functions? |
-| `check_snapshots_fresh.py` | Invariant: every saved copy still matches what is stored when the run ends. Catches later passes clobbering earlier ones. |
-| `check_upgrade_path.py` | Simulates a database written by the older build (records, no marker) and checks upgrading does not clobber. |
+| `check_snapshots_fresh.py` | Invariant: every recorded type still matches what is stored when the run ends. Catches later passes clobbering earlier ones. |
+| `check_partial_run_recovery.py` | Simulates a run that died partway (records, no marker) and checks the next run re-adopts every address instead of locking itself out. Regression test for the removed saved-records inference. |
 | `migrate_func_type_ownership.py` | One-off: copies records from the old netnode key to the new one. Verified against a control. |
 | `whats_running.py` | Run in the IDA GUI with the cursor on a function: reports which module is loaded, store contents, and the `may_apply` verdict for that function. |
 | `once_param.py` | Marks `swift_once`'s 3rd parameter `__unused` and checks it across a reopen. |

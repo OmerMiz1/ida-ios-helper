@@ -1,9 +1,9 @@
-"""Reproduce: a hand-typed prototype with an __unused parameter does not stick.
+"""Reproduce: a user-defined prototype with an __unused parameter does not stick.
 
 Hypothesis: apply_swift_class_call_to_all_functions -> _apply_swift_class_call_signature
 writes types with idc.SetType and has NO ownership check. It fires on any function whose
 prolog uses x20 before the first call and whose stored type does not already contain
-__swiftself / __swiftClassCall. A hand-typed prototype using __unused contains neither,
+__swiftself / __swiftClassCall. A user-defined prototype using __unused contains neither,
 so it gets string-spliced and rewritten on every run.
 
 Prints, per candidate function: the type before, whether each pass would touch it, and
@@ -61,7 +61,7 @@ for fea in cands:
             print(f"[repro] NOTE: IDA stored it as {before!r} (no __unused) at {fea:#x}")
         continue
 
-    own.begin_pass()
+    own.begin_run()
     gate = own.may_apply(fea)
     m.fix_swift_types()
     after = idc.get_type(fea)

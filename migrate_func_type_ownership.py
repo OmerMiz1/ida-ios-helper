@@ -9,7 +9,7 @@ The module that tracks which function types the plugin wrote was renamed from
 Databases written by the older build store their records under the old key. The
 new build doesn't look there, so it reads the database as one it has never
 touched — and on its first run it writes its whole signature table over the top,
-including any function type you set by hand.
+including any function type you defined.
 
 This copies the records across so that doesn't happen. Standalone: imports only
 `ida_netnode`, so it does not need the plugin installed or importable.
@@ -24,7 +24,7 @@ runs at startup and by then the overwrite has already happened. In practice:
     3. close, switch to the new build, reopen
 
 Running it afterwards is not useless — it still restores the records — but a type
-you had typed by hand may already have been overwritten once, and you would need
+you had defined may already have been overwritten once, and you would need
 to retype it.
 
 HOW TO RUN IT
@@ -45,8 +45,8 @@ import ida_netnode
 
 OLD = "$ ioshelper.func_type_provenance"
 NEW = "$ ioshelper.func_type_ownership"
-CLAIM_KEY = "claimed"
-CLAIMED = 1
+INITIAL_RUN_KEY = "initial_run_complete"
+COMPLETE = 1
 
 
 def migrate() -> int:
@@ -74,10 +74,10 @@ def migrate() -> int:
                 copied += 1
         ea = old.supnext(ea)
 
-    # Mark the database as one we have written to. `_is_claimed()` also infers
-    # this from the records themselves, so this is belt-and-braces — it matters
-    # only if the old node held the marker but no records.
-    new.hashset_idx(CLAIM_KEY, CLAIMED)
+    # Mark the run as finished. This is load-bearing, not belt-and-braces: the
+    # plugin reads *only* this marker, never the records, so a database left with
+    # records and no marker takes the free pass and writes over everything.
+    new.hashset_idx(INITIAL_RUN_KEY, COMPLETE)
 
     total = copied + kept
     print(f"[migrate] {total} record(s) found under the old key")
@@ -94,7 +94,7 @@ def migrate() -> int:
     else:
         print("[migrate] WARNING: could not save — save manually or the copy is lost")
 
-    print("[migrate] done — the plugin will now leave your hand-typed types alone")
+    print("[migrate] done — the plugin will now leave the types you defined alone")
     return copied
 
 

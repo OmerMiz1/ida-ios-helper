@@ -1,4 +1,4 @@
-"""Reproduce: hand-typed prototype on a swift_once / closure body gets rewritten.
+"""Reproduce: user-defined prototype on a swift_once / closure body gets rewritten.
 
 Two places in prolog_rewrite write a BODY function's prototype with no ownership
 check, both appending `captures@<X20>` and forcing __usercall:
@@ -83,7 +83,7 @@ ti = ida_typeinf.tinfo_t()
 ida_typeinf.parse_decl(ti, None, "int __fastcall byhand(int a, int __unused b);", ida_typeinf.PT_SIL)
 ok = ida_typeinf.apply_tinfo(target, ti, ida_typeinf.TINFO_DEFINITE)
 before = idc.get_type(target)
-print(f"\n[once] hand-typed {target:#x} ok={ok} -> {before!r}")
+print(f"\n[once] user-defined {target:#x} ok={ok} -> {before!r}")
 
 written.clear()
 for c in callers[:60]:

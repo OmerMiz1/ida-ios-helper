@@ -27,7 +27,7 @@ try:
 
     print(f"ownership module : {own.__file__}")
     print(f"netnode key      : {own._NETNODE}")
-    print(f"_was_claimed     : {own._was_claimed}   (None = no pass ran yet)")
+    print(f"_initial_run_done: {own._initial_run_done}   (None = no run started yet)")
 except Exception as exc:
     print(f"ownership module : IMPORT FAILED -> you are running OLD code. {exc!r}")
 
@@ -60,6 +60,6 @@ print(f"cursor function  : {fea:#x} {idc.get_name(fea, 0) or ''}")
 print(f"stored type      : {idc.get_type(fea)!r}")
 if own is not None:
     n = own._node()
-    print(f"our saved copy   : {n.supstr(fea)!r}")
+    print(f"our recorded type: {n.supstr(fea)!r}")
     print(f"may_apply(ea)    : {own.may_apply(fea)}   (False = we will leave it alone)")
 print("=" * 68)

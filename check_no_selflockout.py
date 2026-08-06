@@ -2,8 +2,8 @@
 still allowed to touch its own prototypes?
 
 `fix_swift_types` runs four passes. The `FUNCTIONS_SIGNATURES` loop and the throws
-pass snapshot what they write; the class-call pass runs LAST and rewrites
-prototypes too. If it doesn't re-snapshot, that snapshot is stale the moment the
+pass record what they write; the class-call pass runs LAST and rewrites
+prototypes too. If it doesn't re-record, that record is stale the moment the
 run ends, and on the next database open `may_apply` reads the plugin's own output
 back as an analyst edit — refusing to touch it ever again.
 
@@ -52,5 +52,5 @@ if locked:
     for ea, name, proto in locked[:8]:
         print(f"[lockout]   {ea:#x} {name}\n[lockout]     stored: {proto}")
     idc.qexit(1)
-print("[lockout] PASS — no self-lockout; every prototype is still claimable")
+print("[lockout] PASS — no self-lockout; every prototype is still writable")
 idc.qexit(0)

@@ -30,11 +30,10 @@ for name, sig in FUNCTIONS_SIGNATURES.items():
     current = idc.get_type(ea)
     recorded = tp._node().supstr(ea)
     print(f"[diag] {ea:#x} {name}")
-    print(f"[diag]   is_userti   = {tp._is_user_type(ea)}")
     print(f"[diag]   recorded    = {recorded!r}")
     print(f"[diag]   current     = {current!r}")
-    print(f"[diag]   snap_match  = {bool(recorded) and tp._norm(current) == tp._norm(recorded)}")
-    print(f"[diag]   would_prod  = {tp._would_produce(ea, decl)}")
+    print(f"[diag]   rec_match   = {bool(recorded) and tp._norm(current) == tp._norm(recorded)}")
+    print(f"[diag]   matches_dcl = {tp._matches_decl(ea, decl)}")
     print(f"[diag]   decl        = {decl!r}")
     shown += 1
     if shown >= 4:
