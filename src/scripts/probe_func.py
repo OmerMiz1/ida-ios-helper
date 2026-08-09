@@ -273,13 +273,14 @@ def _install_ioshelper_hooks() -> None:
 
     try:
         from ioshelper.plugins.swift.swift_oslog.log_hook import SwiftLogRewriteHook
+        from ioshelper.plugins.swift.swift_strings.swift_string_fixup import SwiftStringsHook
         from ioshelper.plugins.swift.swift_types.prolog_rewrite import SwiftPrologRewriteHook
         from ioshelper.plugins.swift.swift_types.swift_types import SwiftClassCallHook
     except Exception as exc:
         print(f"[probe] failed to import hooks: {exc!r}", file=sys.stderr)
         return
 
-    for cls in (SwiftClassCallHook, SwiftPrologRewriteHook, SwiftLogRewriteHook):
+    for cls in (SwiftClassCallHook, SwiftPrologRewriteHook, SwiftLogRewriteHook, SwiftStringsHook):
         try:
             h = cls()
             ok = h.hook()

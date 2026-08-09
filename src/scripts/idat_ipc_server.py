@@ -40,6 +40,21 @@ DEFAULT_SOCK_PATH = os.environ.get("IOSHELPER_IDAT_SOCK", "/tmp/ioshelper-idat.s
 _LIVE_HOOKS: list = []
 
 
+def _drop_foreign_ioshelper_modules(repo_src: str) -> None:
+    """Forget `ioshelper` modules that were imported from outside `repo_src`.
+
+    IDA's plugin loader has already imported `ioshelper` from wherever the
+    plugin is installed, which is not necessarily the checkout this server lives
+    in. Reloading those module objects re-reads the installed copy, so edits to
+    this checkout would silently do nothing. Dropping them lets the fresh import
+    resolve against `repo_src` instead.
+    """
+    for modname in [m for m in sys.modules if m == "ioshelper" or m.startswith("ioshelper.")]:
+        mod_file = getattr(sys.modules[modname], "__file__", None) or ""
+        if not os.path.abspath(mod_file).startswith(repo_src + os.sep):
+            del sys.modules[modname]
+
+
 def _install_hooks_and_setup() -> None:
     """Unhook any existing hooks, re-import the plugin modules, install
     fresh hook instances, and run `fix_swift_types()`. Safe to call
@@ -55,11 +70,16 @@ def _install_hooks_and_setup() -> None:
     if repo_src not in sys.path:
         sys.path.insert(0, repo_src)
 
+    _drop_foreign_ioshelper_modules(repo_src)
+
     # Reload every plugin module whose source the user might edit.
     for modname in (
         "ioshelper.plugins.swift.swift_types.swift_types",
         "ioshelper.plugins.swift.swift_types.prolog_rewrite",
         "ioshelper.plugins.swift.swift_oslog.log_hook",
+        "ioshelper.plugins.swift.swift_strings.swift_string",
+        "ioshelper.plugins.swift.swift_strings.split_string",
+        "ioshelper.plugins.swift.swift_strings.swift_string_fixup",
     ):
         if modname in sys.modules:
             try:
@@ -70,10 +90,11 @@ def _install_hooks_and_setup() -> None:
             __import__(modname)
 
     from ioshelper.plugins.swift.swift_oslog.log_hook import SwiftLogRewriteHook
+    from ioshelper.plugins.swift.swift_strings.swift_string_fixup import SwiftStringsHook
     from ioshelper.plugins.swift.swift_types.prolog_rewrite import SwiftPrologRewriteHook
     from ioshelper.plugins.swift.swift_types.swift_types import SwiftClassCallHook, fix_swift_types
 
-    for cls in (SwiftClassCallHook, SwiftPrologRewriteHook, SwiftLogRewriteHook):
+    for cls in (SwiftClassCallHook, SwiftPrologRewriteHook, SwiftLogRewriteHook, SwiftStringsHook):
         try:
             h = cls()
             h.hook()
