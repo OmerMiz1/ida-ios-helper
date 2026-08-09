@@ -40,7 +40,7 @@ left alone. A stack slot that a function reuses for something unrelated is the
 thing this is guarding against.
 """
 
-__all__ = ["has_unapplied_merge", "merge_split_swift_strings"]
+__all__ = ["merge_split_swift_strings", "unapplied_merges"]
 
 from dataclasses import dataclass
 from itertools import pairwise
@@ -50,7 +50,7 @@ import idaapi
 from ida_hexrays import cexpr_t, cfunc_t
 from idahelper import tif
 
-from .swift_string import decode as decode_swift_string
+from .swift_string import decode_large_string, decode_small_string
 
 # Member offsets inside `Swift::String`, and the width of one slot.
 _OFF_BITS = 0
@@ -110,19 +110,7 @@ def _strip_casts(e: cexpr_t) -> cexpr_t:
     return e
 
 
-def _expr_identity(e: cexpr_t):
-    """A stable identity for the expression a string half was read out of.
-
-    Only local variables get one — that is what hex-rays copy-propagates the
-    halves out of, and it keeps the comparison exact and cheap. Anything else
-    counts as unidentifiable, which simply means no merge.
-    """
-    if e is not None and e.op == ida_hexrays.cot_var:
-        return ("lvar", e.v.idx)
-    return None
-
-
-def _half_source(e: cexpr_t, cfunc: cfunc_t, aliases: dict[int, tuple]) -> tuple | None:
+def _half_source(e: cexpr_t, cfunc: cfunc_t, state: "_ValueState") -> tuple | None:
     """If `e` evaluates to one half of a `Swift::String`, return
     `(source identity, member offset)`; otherwise None.
 
@@ -134,16 +122,55 @@ def _half_source(e: cexpr_t, cfunc: cfunc_t, aliases: dict[int, tuple]) -> tuple
     if e is None:
         return None
     if e.op == ida_hexrays.cot_var:
-        return aliases.get(e.v.idx)
+        return state.aliases.get(e.v.idx)
     if e.op == ida_hexrays.cot_memref and e.m in (_OFF_BITS, _OFF_OBJECT):
         base = e.x
         if base is None or base.op != ida_hexrays.cot_var or base.v.idx >= cfunc.get_lvars().size():
             return None
         if not _is_swift_string_type(cfunc.get_lvars()[base.v.idx].type()):
             return None
-        identity = _expr_identity(base)
-        return None if identity is None else (identity, e.m)
+        return (state.identity_of(base.v.idx), e.m)
     return None
+
+
+class _ValueState:
+    """What each local variable currently holds, as the walk goes along.
+
+    Two halves belong to the same string only if they were read from the same
+    variable *while it held the same value*, so every variable carries a version
+    that a write bumps. Without it,
+
+        v10 = s._countAndFlagsBits;
+        s = someOtherString();
+        v11 = s._object;
+
+    would look like one string read twice.
+    """
+
+    def __init__(self):
+        # lvar index -> (source identity, member offset), for halves hex-rays
+        # hoisted into their own variable before storing them.
+        self.aliases: dict[int, tuple] = {}
+        self._versions: dict[int, int] = {}
+
+    def identity_of(self, lvar_idx: int) -> tuple:
+        return ("lvar", lvar_idx, self._versions.get(lvar_idx, 0))
+
+    def note_write(self, written: cexpr_t, half: tuple | None) -> None:
+        """Record that `written` was assigned to, and what it now holds."""
+        if written.op == ida_hexrays.cot_var:
+            self._invalidate(written.v.idx)
+            if half is not None:
+                self.aliases[written.v.idx] = half
+        elif written.op == ida_hexrays.cot_memref and written.x is not None:
+            # Writing a member changes the value of the whole variable, which is
+            # what halves read out of it were identified against.
+            if written.x.op == ida_hexrays.cot_var:
+                self._invalidate(written.x.v.idx)
+
+    def _invalidate(self, lvar_idx: int) -> None:
+        self.aliases.pop(lvar_idx, None)
+        self._versions[lvar_idx] = self._versions.get(lvar_idx, 0) + 1
 
 
 def _write_destination(e: cexpr_t, cfunc: cfunc_t) -> tuple[tuple, int, int] | None:
@@ -184,6 +211,21 @@ def _write_destination(e: cexpr_t, cfunc: cfunc_t) -> tuple[tuple, int, int] | N
     return None
 
 
+def _written_expr(e: cexpr_t) -> cexpr_t | None:
+    """The destination `e` writes to, or None if `e` isn't a write.
+
+    Covers plain assignment, every compound assignment, and the increment and
+    decrement forms. A write this doesn't recognise is a write that can't be
+    seen to come between two halves, which is how a mutated slot would get
+    merged anyway.
+    """
+    if e.op == ida_hexrays.cot_asg or ida_hexrays.cot_asgbor <= e.op <= ida_hexrays.cot_asgumod:
+        return e.x
+    if e.op in (ida_hexrays.cot_preinc, ida_hexrays.cot_predec, ida_hexrays.cot_postinc, ida_hexrays.cot_postdec):
+        return e.x
+    return None
+
+
 def _collect_slot_writes(cfunc: cfunc_t) -> list[_SlotWrite]:
     """Every 8-byte write in `cfunc` that lands in a slot a merge could involve.
 
@@ -192,9 +234,7 @@ def _collect_slot_writes(cfunc: cfunc_t) -> list[_SlotWrite]:
     write that isn't recorded can't be seen to intervene.
     """
     writes: list[_SlotWrite] = []
-    # lvar index -> (source identity, member offset), for halves hex-rays
-    # hoisted into their own variable before storing them.
-    aliases: dict[int, tuple] = {}
+    state = _ValueState()
 
     class Visitor(ida_hexrays.ctree_visitor_t):
         def __init__(self):
@@ -203,60 +243,60 @@ def _collect_slot_writes(cfunc: cfunc_t) -> list[_SlotWrite]:
 
         def visit_expr(self, e: cexpr_t) -> int:
             self.seq += 1
-            if e.op != ida_hexrays.cot_asg:
+            written = _written_expr(e)
+            if written is None:
                 return 0
-            lhs, rhs = e.x, e.y
+            half = _half_source(e.y, cfunc, state) if e.op == ida_hexrays.cot_asg else None
 
-            half = _half_source(rhs, cfunc, aliases)
+            state.note_write(written, half)
 
-            # Any assignment to a temp invalidates what it used to hold, so the
-            # alias table tracks the current value rather than every value the
-            # variable ever had.
-            if lhs.op == ida_hexrays.cot_var:
-                aliases.pop(lhs.v.idx, None)
-                if half is not None:
-                    aliases[lhs.v.idx] = half
-
-            dest = _write_destination(lhs, cfunc)
+            dest = _write_destination(written, cfunc)
             if dest is None:
                 return 0
             container, offset, lvar_idx = dest
 
+            common = (container, offset, lvar_idx, self.seq, e.ea)
             if half is not None:
-                writes.append(
-                    _SlotWrite(container, offset, lvar_idx, self.seq, e.ea, _HALF, source=half[0], member_off=half[1])
-                )
-            elif rhs.op == ida_hexrays.cot_num:
+                writes.append(_SlotWrite(*common, _HALF, source=half[0], member_off=half[1]))
+            elif e.op == ida_hexrays.cot_asg and e.y.op == ida_hexrays.cot_num:
                 # Which member a constant is only becomes clear from its
                 # neighbour, so leave the member offset open until pairing.
-                writes.append(_SlotWrite(container, offset, lvar_idx, self.seq, e.ea, _CONST, value=rhs.numval()))
+                writes.append(_SlotWrite(*common, _CONST, value=e.y.numval()))
             else:
-                writes.append(_SlotWrite(container, offset, lvar_idx, self.seq, e.ea, _OPAQUE))
+                writes.append(_SlotWrite(*common, _OPAQUE))
             return 0
 
     Visitor().apply_to(cfunc.body, None)
     return writes
 
 
+def _is_plausible_literal(decoded: str) -> bool:
+    """Text a decode has to produce before the pair counts as a string.
+
+    Empty means the decode found nothing; an embedded NUL means it found
+    padding, which is what a zeroed slot next to a plausible-looking constant
+    decodes to.
+    """
+    return bool(decoded) and "\x00" not in decoded
+
+
 def _is_string_literal_pair(bits: int, obj: int) -> bool:
     """Whether a constant `(bits, object)` pair really is a string literal.
 
-    Both halves have to agree on one layout — checking either nibble alone would
-    let any `0xD…` constant next to any pointer-shaped one through, and both are
-    everywhere in an arm64e image. The decoded text then has to be non-empty and
-    free of embedded NULs, which rules out a zeroed slot decoding as a run of
-    NUL bytes.
+    A nibble alone doesn't settle it: for a small string `_countAndFlagsBits`
+    holds the first eight text bytes, so any string whose eighth byte starts a
+    two-byte UTF-8 sequence (Cyrillic, Hebrew, Arabic…) also carries the large
+    string's `0xD` nibble. Both layouts get tried, small first because its
+    length field makes it self-checking.
     """
-    large = (bits >> 60) & 0xF == _LARGE_STRING_NIBBLE
-    small = (obj >> 60) & 0xF == _SMALL_STRING_NIBBLE
-    if large == small:
-        # Neither layout claims the pair, or both do — ambiguous either way.
-        return False
-    if small and (obj >> 56) & 0xF == 0:
-        # A small string of length zero: nothing distinguishes it from padding.
-        return False
-    decoded = decode_swift_string(bits, obj, escape=False)
-    return bool(decoded) and "\x00" not in decoded
+    if (obj >> 60) & 0xF == _SMALL_STRING_NIBBLE:
+        length = (obj >> 56) & 0xF
+        # Length zero is indistinguishable from padding.
+        if length and _is_plausible_literal(decode_small_string(bits, obj)):
+            return True
+    if (bits >> 60) & 0xF == _LARGE_STRING_NIBBLE:
+        return _is_plausible_literal(decode_large_string(obj))
+    return False
 
 
 def _pair_is_one_string(low: _SlotWrite, high: _SlotWrite) -> bool:
@@ -346,22 +386,25 @@ def _retype_aggregate_lvar(cfunc: cfunc_t, lvar_idx: int, string_ti) -> bool:
     size already matches, so an in-memory retype is enough: no IDB write, and it
     takes effect in this very decompilation.
 
-    No address-taken check here — unlike the stack-pair case this doesn't move
-    anything, it just names the 16 bytes that were already one variable.
+    Only a lvar that is exactly the string is handled. A string sitting at some
+    offset inside a bigger buffer would need that buffer described as a struct,
+    which is `prolog_rewrite`'s per-callsite `ClosureCtx_<ea>` type — the right
+    place to grow this, and a user-editable one.
+
+    No address-taken check here: unlike the stack-pair case this moves nothing,
+    it just names the 16 bytes that were already one variable. No
+    `set_user_type` either — that would read as the user's own choice and stop
+    `prolog_rewrite` from typing the same lvar as a capture context.
     """
     lv = cfunc.get_lvars()[lvar_idx]
     if _is_user_owned(lv) or lv.type().get_size() != _STRING_SIZE or not lv.accepts_type(string_ti):
         return False
-    if not lv.set_lvar_type(string_ti, True):
-        return False
-    # Otherwise type derivation is free to undo this before CMAT_FINAL, and this
-    # path deliberately doesn't ask for another decompilation.
-    lv.set_user_type()
-    return True
+    return lv.set_lvar_type(string_ti, True)
 
 
-def _saved_stack_offsets(func_ea: int, string_only: bool = False) -> set[int]:
-    """Stack offsets the IDB already stores an lvar setting for.
+def _saved_stack_offsets(cfunc: cfunc_t, string_only: bool = False) -> set[int]:
+    """Stack offsets the IDB already stores an lvar setting for, in the terms
+    `lvar_t.get_stkoff()` reports.
 
     For deciding whether to touch a slot, any setting counts — including one
     this pass wrote on an earlier run. Re-applying it would be pointless, and
@@ -370,13 +413,13 @@ def _saved_stack_offsets(func_ea: int, string_only: bool = False) -> set[int]:
     `string_only` to narrow it to the `Swift::String` settings this pass writes.
     """
     lvinf = ida_hexrays.lvar_uservec_t()
-    if not ida_hexrays.restore_user_lvar_settings(lvinf, func_ea):
+    if not ida_hexrays.restore_user_lvar_settings(lvinf, cfunc.entry_ea):
         return set()
-    # Saved offsets are recorded in IDA's frame terms and `lvar_t.get_stkoff()`
-    # reports hex-rays' own; `stkoff_delta` converts between them, and is 0
-    # unless something resized the frame. Report both readings — over-reporting
-    # only makes the caller skip a slot, which is the safe direction.
-    delta = lvinf.stkoff_delta
+    # A saved offset is in hex-rays terms as of the save, tagged with the
+    # frame delta in force then; the cfunc in hand may have a different one —
+    # `prolog_rewrite` grows frames for Swift's dynamic allocas. Rebase through
+    # IDA's frame, which both deltas are relative to.
+    rebase = cfunc.get_stkoff_delta() - lvinf.stkoff_delta
     saved = set()
     for i in range(lvinf.lvvec.size()):
         info = lvinf.lvvec[i]
@@ -384,8 +427,7 @@ def _saved_stack_offsets(func_ea: int, string_only: bool = False) -> set[int]:
             continue
         if string_only and not _is_swift_string_type(info.type):
             continue
-        saved.add(info.ll.location.stkoff())
-        saved.add(info.ll.location.stkoff() + delta)
+        saved.add(info.ll.location.stkoff() + rebase)
     return saved
 
 
@@ -403,7 +445,7 @@ def _retype_stack_slot(cfunc: cfunc_t, low_idx: int, high_idx: int, string_ti) -
     low, high = lvars[low_idx], lvars[high_idx]
     if _is_user_owned(low) or _is_user_owned(high) or not low.accepts_type(string_ti):
         return False
-    saved = _saved_stack_offsets(func_ea)
+    saved = _saved_stack_offsets(cfunc)
     if low.get_stkoff() in saved or high.get_stkoff() in saved:
         return False
 
@@ -413,25 +455,29 @@ def _retype_stack_slot(cfunc: cfunc_t, low_idx: int, high_idx: int, string_ti) -
     info.size = _STRING_SIZE
     ida_hexrays.modify_user_lvar_info(func_ea, ida_hexrays.MLI_TYPE, info)
     # `modify_user_lvar_info` only reports whether the flags were valid, so
-    # confirm the setting actually landed before promising a re-decompilation.
-    return low.get_stkoff() in _saved_stack_offsets(func_ea)
+    # confirm the setting landed *with the type on it* — an entry that lost the
+    # type would still block every retry while never producing a merge.
+    return low.get_stkoff() in _saved_stack_offsets(cfunc, string_only=True)
 
 
-def has_unapplied_merge(cfunc: cfunc_t) -> bool:
-    """Whether this cfunc predates a merge that is already saved in the IDB.
+def unapplied_merges(cfunc: cfunc_t) -> frozenset[int]:
+    """Stack offsets where a saved merge hasn't reached this cfunc yet.
 
     A saved `Swift::String` setting whose slot still shows up as an 8-byte lvar
-    means the lvar allocator hasn't seen it yet, so the cfunc is out of date.
-    Deriving this from the IDB and the cfunc in hand keeps it correct however
-    many decompilations happened in between.
+    means the lvar allocator hasn't seen it, so the cfunc is out of date.
+    Deriving that from the IDB and the cfunc in hand keeps it correct however
+    many decompilations happened in between — and returning the offsets rather
+    than a yes/no lets the caller tell a fresh merge from one it already acted
+    on.
     """
-    saved = _saved_stack_offsets(cfunc.entry_ea, string_only=True)
+    saved = _saved_stack_offsets(cfunc, string_only=True)
     if not saved:
-        return False
+        return frozenset()
     lvars = cfunc.get_lvars()
-    return any(
-        lvars[i].is_stk_var() and lvars[i].width == _SLOT_SIZE and lvars[i].get_stkoff() in saved
+    return frozenset(
+        lvars[i].get_stkoff()
         for i in range(lvars.size())
+        if lvars[i].is_stk_var() and lvars[i].width == _SLOT_SIZE and lvars[i].get_stkoff() in saved
     )
 
 

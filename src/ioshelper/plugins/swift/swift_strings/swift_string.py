@@ -1,4 +1,4 @@
-__all__ = ["decode"]
+__all__ = ["decode", "decode_large_string", "decode_small_string"]
 
 import ida_bytes
 
@@ -23,7 +23,7 @@ def _read_cstring_from(addr: int, max_read: int = MAX_READ) -> tuple[str, bytes]
     return s, raw
 
 
-def _decode_string_d(obj_addr: int) -> str:
+def decode_large_string(obj_addr: int) -> str:
     """
     Pointer-backed Swift::String ('D' layout):
     actual base is masked with 0x7FFF..., string is at (base + OBJECT_OFFSET)
@@ -33,7 +33,7 @@ def _decode_string_d(obj_addr: int) -> str:
     return s
 
 
-def _decode_string_e(bits_val: int, obj_addr: int) -> str:
+def decode_small_string(bits_val: int, obj_addr: int) -> str:
     """
     Immediate small string when top nibble of _object is 0xE.
     Length is (object >> 56) & 0xF.
@@ -56,17 +56,6 @@ def _decode_string_e(bits_val: int, obj_addr: int) -> str:
         return data.decode("latin-1", errors="replace")
 
 
-def is_encoded_string(bits_val: int, obj_val: int) -> bool:
-    """Whether this (countAndFlagsBits, _object) pair carries a Swift::String.
-
-    Shape check only — the discriminator nibble each layout puts in the top
-    four bits. Callers that are guessing (is this pair of constants a string at
-    all?) use it to filter before `decode`, which complains about pairs it
-    cannot make sense of.
-    """
-    return ((bits_val >> 60) & 0xF) == 0xD or ((obj_val >> 60) & 0xF) == 0xE
-
-
 def decode(bits_val: int, obj_val: int, escape: bool = True) -> str | None:
     """Decode a Swift::String from the given countAndFlagsBits and _object values"""
 
@@ -74,9 +63,9 @@ def decode(bits_val: int, obj_val: int, escape: bool = True) -> str | None:
     string_type_e = ((obj_val >> 60) & 0xF) == 0xE
 
     if string_type_d:
-        s = _decode_string_d(obj_val)
+        s = decode_large_string(obj_val)
     elif string_type_e:
-        s = _decode_string_e(bits_val, obj_val)
+        s = decode_small_string(bits_val, obj_val)
     else:
         print(f"[swift-string] Got bad string: {bits_val:x} {obj_val:x}")
         return None

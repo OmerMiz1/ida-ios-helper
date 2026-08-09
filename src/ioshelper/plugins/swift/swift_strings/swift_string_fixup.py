@@ -15,7 +15,7 @@ from ida_typeinf import tinfo_t
 from idahelper import tif
 from idahelper.ast import cexpr
 
-from .split_string import has_unapplied_merge, merge_split_swift_strings
+from .split_string import merge_split_swift_strings, unapplied_merges
 from .swift_string import decode as decode_swift_string
 
 
@@ -157,11 +157,12 @@ def _remove_prior_with_ctx(ctx: CommaContext | BlockContext, current: cexpr_t):
 class SwiftStringsHook(ida_hexrays.Hexrays_Hooks):
     def __init__(self):
         super().__init__()
-        # Functions already asked to re-decompile for a split-string merge. The
-        # condition itself is re-read from the IDB every time; this only caps
-        # how often it may be acted on, so a setting hex-rays ends up refusing
-        # to apply can't spin the decompiler forever.
-        self._refresh_requested: set[int] = set()
+        # Function -> the pending merges it was last asked to re-decompile for.
+        # Keyed on the merges themselves, not just the function, so a merge that
+        # only becomes visible after an earlier one lands still gets its
+        # refresh; asking twice for the same set would spin the decompiler on a
+        # setting hex-rays ends up refusing to apply.
+        self._refresh_requested: dict[int, frozenset[int]] = {}
 
     def maturity(self, func: cfuncptr_t, new_maturity: int) -> int:
         # Run once the function has a reasonably stable AST
@@ -178,7 +179,9 @@ class SwiftStringsHook(ida_hexrays.Hexrays_Hooks):
         # pair of member assignments and collapses like any other.
         if new_maturity == ida_hexrays.CMAT_CPA:
             try:
-                merge_split_swift_strings(func)
+                merged = merge_split_swift_strings(func)
+                if merged:
+                    print(f"[swift-string] merged {merged} split string(s) @ {func.entry_ea:X}")
             except Exception as exc:
                 print(f"[swift-string] split-slot merge @ {func.entry_ea:X}: {exc!r}")
 
@@ -199,8 +202,11 @@ class SwiftStringsHook(ida_hexrays.Hexrays_Hooks):
         # decompilation that never happened.
         ea = cfunc.entry_ea
         try:
-            if ea not in self._refresh_requested and has_unapplied_merge(cfunc):
-                self._refresh_requested.add(ea)
+            pending = unapplied_merges(cfunc)
+            if not pending:
+                self._refresh_requested.pop(ea, None)
+            elif pending != self._refresh_requested.get(ea):
+                self._refresh_requested[ea] = pending
                 ida_hexrays.mark_cfunc_dirty(ea, False)
         except Exception as exc:
             print(f"[swift-string] refresh check @ {ea:X}: {exc!r}")
