@@ -56,6 +56,17 @@ def _decode_string_e(bits_val: int, obj_addr: int) -> str:
         return data.decode("latin-1", errors="replace")
 
 
+def is_encoded_string(bits_val: int, obj_val: int) -> bool:
+    """Whether this (countAndFlagsBits, _object) pair carries a Swift::String.
+
+    Shape check only — the discriminator nibble each layout puts in the top
+    four bits. Callers that are guessing (is this pair of constants a string at
+    all?) use it to filter before `decode`, which complains about pairs it
+    cannot make sense of.
+    """
+    return ((bits_val >> 60) & 0xF) == 0xD or ((obj_val >> 60) & 0xF) == 0xE
+
+
 def decode(bits_val: int, obj_val: int, escape: bool = True) -> str | None:
     """Decode a Swift::String from the given countAndFlagsBits and _object values"""
 

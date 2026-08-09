@@ -24,6 +24,9 @@ A plugin for IDA Pro 9.0+ to help with iOS code analysis.
 - Swift
     - Add swift types declarations to the IDA type system.
     - Detect stack swift string and add a syntactic sugar for them.
+    - Reassemble a `Swift::String` the decompiler split across two 8-byte stack slots (an `STP` that
+      pairs half the string with a neighbouring field), so it shows up as one variable. Takes effect
+      on the next decompile of that function.
 - Common
     - Remove `__break` calls.
     - collapse blocks initializers and detect `__block` variables (use Alt+Shift+S to trigger detection).

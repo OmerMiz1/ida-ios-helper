@@ -15,6 +15,7 @@ from ida_typeinf import tinfo_t
 from idahelper import tif
 from idahelper.ast import cexpr
 
+from .split_string import merge_split_swift_strings
 from .swift_string import decode as decode_swift_string
 
 
@@ -154,6 +155,12 @@ def _remove_prior_with_ctx(ctx: CommaContext | BlockContext, current: cexpr_t):
 
 
 class SwiftStringsHook(ida_hexrays.Hexrays_Hooks):
+    def __init__(self):
+        super().__init__()
+        # Functions whose split-string merge landed in the IDB during this
+        # decompilation and therefore only takes effect on the next one.
+        self._merged_pending_refresh: set[int] = set()
+
     def maturity(self, func: cfuncptr_t, new_maturity: int) -> int:
         # Run once the function has a reasonably stable AST
         if new_maturity < ida_hexrays.CMAT_CPA:
@@ -163,8 +170,33 @@ class SwiftStringsHook(ida_hexrays.Hexrays_Hooks):
         if swift_str_type is None:
             return 0
 
+        # Strings hex-rays split across two 8-byte slots have no `<var>.<member>`
+        # for the visitor below to match on. Give them one first — once the slot
+        # is typed `Swift::String`, a literal stored into it becomes an ordinary
+        # pair of member assignments and collapses like any other.
+        if new_maturity == ida_hexrays.CMAT_CPA:
+            try:
+                if merge_split_swift_strings(func):
+                    self._merged_pending_refresh.add(func.entry_ea)
+            except Exception as exc:
+                print(f"[swift-string] split-slot merge @ {func.entry_ea:X}: {exc!r}")
+
         # noinspection PyTypeChecker,PyPropertyAccess
         SwiftStringVisitor(swift_str_type).apply_to(func.body, None)  # pyright: ignore[reportArgumentType]
+        return 0
+
+    def func_printed(self, cfunc: cfuncptr_t) -> int:
+        # Merging two stack slots into one `Swift::String` means re-running
+        # hex-rays' lvar allocator, so it only shows up on the next decompile.
+        # Invalidating from the maturity hook doesn't stick — the cfunc is
+        # stored after decompilation finishes, which clears the dirty flag.
+        # Doing it here, after storage, survives.
+        ea = cfunc.entry_ea
+        if ea in self._merged_pending_refresh:
+            self._merged_pending_refresh.discard(ea)
+            # The setting is in the IDB now, so the next pass finds nothing left
+            # to merge and this doesn't repeat.
+            ida_hexrays.mark_cfunc_dirty(ea, False)
         return 0
 
 
