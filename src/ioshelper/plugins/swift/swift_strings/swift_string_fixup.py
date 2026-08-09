@@ -15,7 +15,7 @@ from ida_typeinf import tinfo_t
 from idahelper import tif
 from idahelper.ast import cexpr
 
-from .split_string import merge_split_swift_strings
+from .split_string import has_unapplied_merge, merge_split_swift_strings
 from .swift_string import decode as decode_swift_string
 
 
@@ -157,9 +157,11 @@ def _remove_prior_with_ctx(ctx: CommaContext | BlockContext, current: cexpr_t):
 class SwiftStringsHook(ida_hexrays.Hexrays_Hooks):
     def __init__(self):
         super().__init__()
-        # Functions whose split-string merge landed in the IDB during this
-        # decompilation and therefore only takes effect on the next one.
-        self._merged_pending_refresh: set[int] = set()
+        # Functions already asked to re-decompile for a split-string merge. The
+        # condition itself is re-read from the IDB every time; this only caps
+        # how often it may be acted on, so a setting hex-rays ends up refusing
+        # to apply can't spin the decompiler forever.
+        self._refresh_requested: set[int] = set()
 
     def maturity(self, func: cfuncptr_t, new_maturity: int) -> int:
         # Run once the function has a reasonably stable AST
@@ -176,8 +178,7 @@ class SwiftStringsHook(ida_hexrays.Hexrays_Hooks):
         # pair of member assignments and collapses like any other.
         if new_maturity == ida_hexrays.CMAT_CPA:
             try:
-                if merge_split_swift_strings(func):
-                    self._merged_pending_refresh.add(func.entry_ea)
+                merge_split_swift_strings(func)
             except Exception as exc:
                 print(f"[swift-string] split-slot merge @ {func.entry_ea:X}: {exc!r}")
 
@@ -187,16 +188,22 @@ class SwiftStringsHook(ida_hexrays.Hexrays_Hooks):
 
     def func_printed(self, cfunc: cfuncptr_t) -> int:
         # Merging two stack slots into one `Swift::String` means re-running
-        # hex-rays' lvar allocator, so it only shows up on the next decompile.
-        # Invalidating from the maturity hook doesn't stick — the cfunc is
-        # stored after decompilation finishes, which clears the dirty flag.
-        # Doing it here, after storage, survives.
+        # hex-rays' lvar allocator, so a merge decided during this decompilation
+        # can only show up in the next one. Invalidating from the maturity hook
+        # doesn't stick — the cfunc is stored once decompilation finishes, which
+        # clears the dirty flag — so it has to happen here, after storage.
+        #
+        # The condition is re-derived from the IDB rather than remembered from
+        # the maturity hook: this hook doesn't run at all when nothing prints
+        # the function, and stale in-memory bookkeeping would then describe a
+        # decompilation that never happened.
         ea = cfunc.entry_ea
-        if ea in self._merged_pending_refresh:
-            self._merged_pending_refresh.discard(ea)
-            # The setting is in the IDB now, so the next pass finds nothing left
-            # to merge and this doesn't repeat.
-            ida_hexrays.mark_cfunc_dirty(ea, False)
+        try:
+            if ea not in self._refresh_requested and has_unapplied_merge(cfunc):
+                self._refresh_requested.add(ea)
+                ida_hexrays.mark_cfunc_dirty(ea, False)
+        except Exception as exc:
+            print(f"[swift-string] refresh check @ {ea:X}: {exc!r}")
         return 0
 
 
